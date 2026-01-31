@@ -1,5 +1,6 @@
 from fastmcp import FastMCP
 import duckdb
+from tabulate import tabulate
 
 mcp = FastMCP("textql")
 
@@ -7,29 +8,48 @@ mcp = FastMCP("textql")
 conn = duckdb.connect()
 conn.execute("INSTALL tpch; LOAD tpch; CALL dbgen(sf=0.1);")
 
-
-@mcp.tool()
-def execute_sql(query: str) -> dict:
-    """Execute a SQL query against the database. Returns results as list of dicts."""
-    result = conn.execute(query).fetchdf()
-    return {"columns": list(result.columns), "rows": result.to_dict("records")}
+MAX_ROWS = 100
+MAX_CHARS = 50000
 
 
 @mcp.tool()
-def list_tables() -> list[str]:
+def query(sql: str) -> str:
+    """Execute a SQL query against the DuckDB database with TPC-H sample data.
+
+    Available tables: customer, orders, lineitem, part, supplier, partsupp, nation, region
+    """
+    result = conn.execute(sql)
+    rows = result.fetchmany(MAX_ROWS)
+    has_more = result.fetchone() is not None
+    headers = [d[0] for d in result.description] if result.description else []
+
+    out = tabulate(rows, headers=headers, tablefmt="pretty")
+
+    if len(out) > MAX_CHARS:
+        out = out[:MAX_CHARS] + f"\n\n⚠️ Output truncated at {MAX_CHARS:,} characters."
+    elif has_more:
+        out += f"\n\n⚠️ Showing first {len(rows)} rows."
+
+    return out
+
+
+@mcp.tool()
+def list_tables() -> str:
     """List all available tables in the database."""
-    tables = conn.execute("SHOW TABLES").fetchall()
-    return [t[0] for t in tables]
+    result = conn.execute("SHOW TABLES")
+    rows = result.fetchall()
+    return tabulate(rows, headers=["Table"], tablefmt="pretty")
 
 
 @mcp.tool()
-def describe_table(table_name: str) -> list[dict]:
+def describe_table(table_name: str) -> str:
     """Get schema for a specific table."""
-    # Sanitize table name to prevent SQL injection
     if not table_name.isidentifier():
-        return [{"error": "Invalid table name"}]
-    result = conn.execute(f"DESCRIBE {table_name}").fetchdf()
-    return result.to_dict("records")
+        return "Error: Invalid table name"
+    result = conn.execute(f"DESCRIBE {table_name}")
+    rows = result.fetchall()
+    headers = [d[0] for d in result.description]
+    return tabulate(rows, headers=headers, tablefmt="pretty")
 
 
 # FastAPI app
